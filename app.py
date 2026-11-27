@@ -190,6 +190,57 @@ def uploader(label: str = "Drop videos, audio, images or .srt here") -> None:
 # ----------------------------------------------------------------------------- render
 def do_render(q: ExportSettings, filename: str, label: str):
     out = OUTPUTS / filename
+
+    try:
+        OUTPUTS.mkdir(parents=True, exist_ok=True)
+        out.unlink(missing_ok=True)
+
+        bar = st.progress(0.0, text=f"{label}: starting...")
+
+        with st.spinner(f"{label}: rendering video. Please wait..."):
+            tlm.render(
+                tl,
+                q,
+                out,
+                lambda f, m: bar.progress(
+                    min(1.0, max(0.0, f)),
+                    text=f"{label}: {m} ({f * 100:.0f}%)"
+                )
+            )
+
+        bar.progress(1.0, text=f"{label}: completed!")
+
+        # Verify that FFmpeg actually created a valid video.
+        if not out.exists():
+            bar.empty()
+            st.error("Rendering finished, but the output video was not created.")
+            return None
+
+        if out.stat().st_size == 0:
+            bar.empty()
+            st.error("The rendered video is empty (0 bytes).")
+            return None
+
+        # Verify the rendered MP4 using FFprobe.
+        info = vp.probe(out)
+
+        if not info.has_video or info.duration <= 0:
+            bar.empty()
+            st.error("The exported file is not a valid playable video.")
+            return None
+
+        return out
+
+    except Exception as exc:
+        import traceback
+
+        st.error(f"{label} failed: {type(exc).__name__}: {exc}")
+
+        with st.expander("Technical error details"):
+            st.code(traceback.format_exc())
+
+        return None
+    out = OUTPUTS / filename
     out.unlink(missing_ok=True)
     bar = st.progress(0.0, text=f"{label}: starting…")
     try:
