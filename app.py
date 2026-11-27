@@ -1,3 +1,4 @@
+
 """VideoCraft Studio AI - Streamlit front end. All editing is done by video_processor / timeline (FFmpeg)."""
 from __future__ import annotations
 
@@ -114,25 +115,36 @@ def save() -> None:
 
 
 # --------------------------------------------------------------------------- ingestion
+def flash(kind: str, msg: str) -> None:
+    """Messages that survive the st.rerun() after an upload (a plain st.error would vanish instantly)."""
+    ss.setdefault("flash", []).append((kind, msg))
+
+
+def show_flash() -> None:
+    msgs, ss["flash"] = ss.get("flash", []), []
+    for kind, msg in msgs:
+        getattr(st, kind)(msg)
+
+
 def ingest(f) -> None:
     ext = vp.ext_of(f.name)
     name = vp.safe_filename(f.name)
     if ext not in config.ALL_UPLOAD_EXT:
-        st.error(f"'{f.name}': .{ext} is not supported. Allowed: {', '.join(config.ALL_UPLOAD_EXT)}.")
+        flash("error", f"'{f.name}': .{ext} is not supported. Allowed: {', '.join(config.ALL_UPLOAD_EXT)}.")
         return
     if f.size > config.MAX_UPLOAD_MB * 1024 * 1024:
-        st.error(f"'{f.name}' is {f.size / 1e6:.0f} MB; the limit is {config.MAX_UPLOAD_MB} MB per file.")
+        flash("error", f"'{f.name}' is {f.size / 1e6:.0f} MB; the limit is {config.MAX_UPLOAD_MB} MB per file.")
         return
     if (vp.dir_size(SESSION) + f.size) > config.SESSION_QUOTA_MB * 1024 * 1024:
-        st.error(f"Storage for this session is full ({config.SESSION_QUOTA_MB} MB). Remove media or export and download first.")
+        flash("error", f"Storage for this session is full ({config.SESSION_QUOTA_MB} MB). Remove media or export and download first.")
         return
     if ext in config.SUBTITLE_EXT:
         text = f.getvalue().decode("utf-8", errors="replace")
         if "-->" not in text:
-            st.error("That .srt file has no timing lines (00:00:01,000 --> 00:00:03,000).")
+            flash("error", "That .srt file has no timing lines (00:00:01,000 --> 00:00:03,000).")
             return
         tl.subtitles = text.replace("\r\n", "\n")
-        st.success("Subtitles loaded. Open Editor → Text & subtitles to style them.")
+        flash("success", "Subtitles loaded. Open Editor → Text & subtitles to style them.")
         return
     dest = UPLOADS / f"{uuid.uuid4().hex[:8]}_{name}"
     with open(dest, "wb") as out:
@@ -155,7 +167,7 @@ def ingest(f) -> None:
             kind = "image"
     except vp.MediaError as exc:
         dest.unlink(missing_ok=True)
-        st.error(f"'{f.name}': {exc}")
+        flash("error", f"'{f.name}': {exc}")
         return
     item = MediaItem(tlm.new_id(), name, str(dest), kind, info.duration, info.width, info.height, info.has_audio)
     tl.media.append(item)
@@ -197,8 +209,16 @@ def do_render(q: ExportSettings, filename: str, label: str):
 
 # ------------------------------------------------------------------------------ pages
 st.markdown('<div class="vc-brand">Video<i>Craft</i> Studio AI</div>', unsafe_allow_html=True)
+if not (shutil.which(config.FFMPEG_BIN) and shutil.which(config.FFPROBE_BIN)):
+    st.error("FFmpeg/ffprobe is not installed on this server, so no video can be read or rendered. "
+             "On Streamlit Cloud add a file named packages.txt (containing the lines `ffmpeg` and `fonts-dejavu-core`) "
+             "to the root of your GitHub repository, then reboot the app.")
+    st.stop()
 page = st.radio("Page", ["Home", "Editor", "Export"], horizontal=True, label_visibility="collapsed",
                 key="page")
+
+
+show_flash()
 
 
 def page_home() -> None:
