@@ -1,0 +1,25 @@
+services:
+  videocraft:
+    build: .
+    image: videocraft-studio-ai:latest
+    container_name: videocraft
+    restart: unless-stopped          # survives crashes and VM reboots
+    ports:
+      - "8501:8501"
+    environment:
+      # Put real values in a file named ".env" next to this file (never commit it).
+      VC_PASSWORD: ${VC_PASSWORD:-}                       # SET THIS before sharing the URL
+      VC_MAX_UPLOAD_MB: ${VC_MAX_UPLOAD_MB:-500}
+      STREAMLIT_SERVER_MAX_UPLOAD_SIZE: ${VC_MAX_UPLOAD_MB:-500}
+      VC_SESSION_QUOTA_MB: ${VC_SESSION_QUOTA_MB:-2000}
+      VC_MAX_RENDERS: ${VC_MAX_RENDERS:-1}                # simultaneous renders
+      VC_FFMPEG_PRESET: ${VC_FFMPEG_PRESET:-veryfast}
+      VC_FFMPEG_THREADS: ${VC_FFMPEG_THREADS:-0}          # 0 = automatic
+      VC_ALLOW_4K: ${VC_ALLOW_4K:-}                       # empty = automatic (on with 4+ CPU cores)
+      VC_RETENTION_HOURS: ${VC_RETENTION_HOURS:-12}
+    volumes:
+      - videocraft_data:/data            # uploads, projects, exports (persistent)
+      - videocraft_tmp:/tmp/videocraft   # render scratch space (on disk, not RAM)
+volumes:
+  videocraft_data:
+  videocraft_tmp:
