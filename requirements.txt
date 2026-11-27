@@ -1,3 +1,4 @@
+
 streamlit>=1.40,<2.0
-ffmpeg
-fonts-dejavu-core
+imageio-ffmpeg>=0.5.1
+
