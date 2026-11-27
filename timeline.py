@@ -182,18 +182,183 @@ class Timeline:
 
 
 # ------------------------------------------------------------------------------ render
-def render(tl: Timeline, q: ExportSettings, out_path: Path, on_progress: ProgressMsg = None) -> Path:
-    """Render the timeline to `out_path` (MP4/H.264). Raises RenderError / MediaError / FFmpegError / BusyError."""
+def render(
+    tl: Timeline,
+    q: ExportSettings,
+    out_path: Path,
+    on_progress: ProgressMsg = None
+) -> Path:
+    """Safely render a complete MP4 and publish it only after validation."""
+
     problems = tl.validate()
     if problems:
         raise RenderError(" ".join(problems))
+
     if q.height >= 2160 and not config.ALLOW_4K:
-        raise RenderError("4K export is disabled on this server (set VC_ALLOW_4K=true to enable it).")
+        raise RenderError("4K export is disabled on this server.")
+
+    if q.fps not in (24, 25, 30, 60):
+        raise RenderError("Unsupported frame rate.")
+
+    if q.height not in (480, 720, 1080, 1440, 2160):
+        raise RenderError("Unsupported export resolution.")
+
     n = len(tl.clips)
-    use_xfade, finish_needed = tl.uses_xfade(), tl.needs_finish()
-    direct = not use_xfade and not finish_needed        # clips are encoded once, at final quality
+    use_xfade = tl.uses_xfade()
+    finish_needed = tl.needs_finish()
+
+    direct = not use_xfade and not finish_needed
+
     steps = n + (1 if n > 1 else 0) + (1 if finish_needed else 0)
     done = 0
+
+    def cb(msg):
+        base = done / max(steps, 1)
+
+        def inner(f):
+            if on_progress:
+                progress = min(0.999, base + f / max(steps, 1))
+                on_progress(progress, msg)
+
+        return inner
+
+    config.TMP_DIR.mkdir(parents=True, exist_ok=True)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Render to a temporary MP4 first.
+    temp_out = out_path.with_name(
+        out_path.stem + "_rendering.mp4"
+    )
+
+    temp_out.unlink(missing_ok=True)
+
+    if shutil.disk_usage(config.TMP_DIR).free < 1 << 30:
+        raise RenderError(
+            "The server has less than 1 GB of free temporary storage. "
+            "Free some space and try again."
+        )
+
+    work = None
+
+    try:
+        with vp.render_slot():
+
+            work = config.TMP_DIR / f"job_{new_id()}"
+            work.mkdir(parents=True, exist_ok=True)
+
+            norm = []
+            durs = []
+
+            # Step 1: Process every clip.
+            for i, clip in enumerate(tl.clips):
+
+                processed = work / f"n{i}.mp4"
+
+                duration = vp.normalize_clip(
+                    clip,
+                    processed,
+                    q,
+                    final=direct,
+                    on_progress=cb(
+                        f"Processing clip {i + 1}/{n}"
+                    )
+                )
+
+                if not processed.is_file() or processed.stat().st_size == 0:
+                    raise RenderError(
+                        f"FFmpeg failed to create processed clip {i + 1}."
+                    )
+
+                norm.append(processed)
+                durs.append(duration)
+                done += 1
+
+            # Step 2: Join the processed clips.
+            if n == 1:
+                joined = norm[0]
+
+            elif use_xfade:
+                joined = work / "joined.mp4"
+
+                vp.xfade_join(
+                    norm,
+                    durs,
+                    tl.transition,
+                    tl.effective_td(),
+                    joined,
+                    q,
+                    final=not finish_needed,
+                    on_progress=cb("Adding transitions")
+                )
+
+                done += 1
+
+            else:
+                joined = work / "joined.mp4"
+
+                vp.concat_copy(
+                    norm,
+                    joined,
+                    work,
+                    sum(durs),
+                    cb("Joining clips")
+                )
+
+                done += 1
+
+            if not joined.is_file() or joined.stat().st_size == 0:
+                raise RenderError(
+                    "FFmpeg did not create the joined video."
+                )
+
+            # Step 3: Apply final effects.
+            if finish_needed:
+
+                vp.finish(
+                    joined,
+                    temp_out,
+                    q,
+                    work,
+                    texts=tl.texts,
+                    images=tl.images,
+                    music=tl.music,
+                    subtitles=tl.subtitles,
+                    subtitle_size=tl.subtitle_size,
+                    mute_original=tl.mute_original,
+                    on_progress=cb("Applying final effects")
+                )
+
+            else:
+                shutil.copy2(joined, temp_out)
+
+        # Step 4: Validate the final MP4.
+        if not temp_out.is_file() or temp_out.stat().st_size == 0:
+            raise RenderError(
+                "Final video was not created successfully."
+            )
+
+        info = vp.probe(temp_out)
+
+        if not info.has_video or info.duration <= 0:
+            raise RenderError(
+                "Final video failed validation. Please render again."
+            )
+
+        # Publish only the fully rendered and validated video.
+        temp_out.replace(out_path)
+
+        if on_progress:
+            on_progress(1.0, "Export completed successfully")
+
+        return out_path
+
+    except Exception:
+        temp_out.unlink(missing_ok=True)
+        raise
+
+    finally:
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
 
     def cb(msg: str):
         base = done / steps
