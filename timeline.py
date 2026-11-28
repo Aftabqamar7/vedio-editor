@@ -67,7 +67,7 @@ class Timeline:
         self.clips.insert(i + 1, dup)
         return dup
 
-    def split_clip(self, cid: str, at: float) -> tuple[Clip, Clip]:
+def split_clip(self, cid: str, at: float) -> tuple[Clip, Clip]:
         """Split at `at` (seconds in the SOURCE file, inside the clip's trimmed range)."""
         i = self.index(cid)
         c = self.clips[i]
@@ -150,7 +150,7 @@ class Timeline:
                 problems.append(f"Overlay image '{im.name}' is missing.")
         return problems
 
-    # ---------------------------------------------------------------- persistence
+# ---------------------------------------------------------------- persistence
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=1)
 
@@ -212,17 +212,7 @@ def render(
     steps = n + (1 if n > 1 else 0) + (1 if finish_needed else 0)
     done = 0
 
-    def cb(msg):
-        base = done / max(steps, 1)
-
-        def inner(f):
-            if on_progress:
-                progress = min(0.999, base + f / max(steps, 1))
-                on_progress(progress, msg)
-
-        return inner
-
-    config.TMP_DIR.mkdir(parents=True, exist_ok=True)
+config.TMP_DIR.mkdir(parents=True, exist_ok=True)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Render to a temporary MP4 first.
@@ -232,10 +222,13 @@ def render(
 
     temp_out.unlink(missing_ok=True)
 
-    if shutil.disk_usage(config.TMP_DIR).free < 1 << 30:
+    free_bytes = shutil.disk_usage(config.TMP_DIR).free
+    min_free_bytes = 1 << 30
+    if free_bytes < min_free_bytes:
+        required_gb = min_free_bytes / (1 << 30)
         raise RenderError(
-            "The server has less than 1 GB of free temporary storage. "
-            "Free some space and try again."
+            f"Not enough temporary storage for this export. At least {required_gb:.0f} GB free is required; "
+            f"currently {free_bytes / (1 << 30):.2f} GB is free."
         )
 
     work = None
@@ -273,17 +266,7 @@ def render(
                 durs.append(duration)
                 done += 1
 
-            # Step 2: Join the processed clips.
-            if n == 1:
-                joined = norm[0]
-
-            elif use_xfade:
-                joined = work / "joined.mp4"
-
-                vp.xfade_join(
-                    norm,
-                    durs,
-                    tl.transition,
+tl.transition,
                     tl.effective_td(),
                     joined,
                     q,
@@ -344,7 +327,14 @@ def render(
                 "Final video failed validation. Please render again."
             )
 
-        # Publish only the fully rendered and validated video.
+        expected_w, expected_h = q.size()
+        if (info.width, info.height) != (expected_w, expected_h):
+            raise RenderError(
+                f"Output resolution mismatch: requested {expected_w}×{expected_h}, "
+                f"but FFprobe found {info.width}×{info.height}. The incomplete export was rejected."
+            )
+
+# Publish only the fully rendered and validated video.
         temp_out.replace(out_path)
 
         if on_progress:
@@ -359,53 +349,6 @@ def render(
     finally:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)
-
-    def cb(msg: str):
-        base = done / steps
-
-        def inner(f: float):
-            if on_progress:
-                on_progress(min(0.999, base + f / steps), msg)
-        return inner
-
-    config.TMP_DIR.mkdir(parents=True, exist_ok=True)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    if shutil.disk_usage(config.TMP_DIR).free < 1 << 30:
-        raise RenderError("The server is almost out of disk space. Try again later.")
-
-    with vp.render_slot():
-        work = config.TMP_DIR / f"job_{new_id()}"
-        work.mkdir(parents=True)
-        try:
-            norm: list[Path] = []
-            durs: list[float] = []
-            for i, c in enumerate(tl.clips):
-                p = work / f"n{i}.mp4"
-                durs.append(vp.normalize_clip(c, p, q, final=direct, on_progress=cb(f"Processing clip {i + 1}/{n}")))
-                norm.append(p)
-                done += 1
-            if n == 1:
-                joined = norm[0]
-            elif use_xfade:
-                joined = work / "joined.mp4"
-                vp.xfade_join(norm, durs, tl.transition, tl.effective_td(), joined, q,
-                              final=not finish_needed, on_progress=cb("Adding transitions"))
-                done += 1
-            else:
-                joined = work / "joined.mp4"
-                vp.concat_copy(norm, joined, work, sum(durs), cb("Joining clips"))
-                done += 1
-            if finish_needed:
-                vp.finish(joined, out_path, q, work, texts=tl.texts, images=tl.images, music=tl.music,
-                          subtitles=tl.subtitles, subtitle_size=tl.subtitle_size,
-                          mute_original=tl.mute_original, on_progress=cb("Final render"))
-            else:
-                shutil.move(str(joined), str(out_path))
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
-    if on_progress:
-        on_progress(1.0, "Done")
-    return out_path
 
 
 # ------------------------------------------------------------------------- UI helper
