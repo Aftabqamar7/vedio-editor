@@ -1,8 +1,8 @@
-
 """VideoCraft Studio AI - Streamlit front end. All editing is done by video_processor / timeline (FFmpeg)."""
 from __future__ import annotations
 
 import hmac
+import os
 import re
 import shutil
 import time
@@ -10,6 +10,17 @@ import uuid
 from pathlib import Path
 
 import streamlit as st
+
+# Streamlit Cloud secrets are TOML values, not automatically environment variables.
+# Copy supported VC_* settings into the environment before importing config.py.
+try:
+    for _key in ("VC_ALLOW_4K", "VC_FFMPEG_PRESET", "VC_FFMPEG_THREADS",
+                 "VC_RENDER_TIMEOUT", "VC_MAX_RENDERS"):
+        if _key in st.secrets and _key not in os.environ:
+            os.environ[_key] = str(st.secrets[_key])
+except Exception:
+    # Local development without a secrets.toml file is supported.
+    pass
 
 import config
 import timeline as tlm
@@ -186,76 +197,54 @@ def uploader(label: str = "Drop videos, audio, images or .srt here") -> None:
         save()
         st.rerun()
 
-
 # ----------------------------------------------------------------------------- render
 def do_render(q: ExportSettings, filename: str, label: str):
+    """Render and verify the actual output dimensions before offering a download."""
     out = OUTPUTS / filename
-
+    expected_w, expected_h = q.size()
+    bar = None
     try:
         OUTPUTS.mkdir(parents=True, exist_ok=True)
         out.unlink(missing_ok=True)
+        bar = st.progress(0.0, text=f"{label}: starting…")
 
-        bar = st.progress(0.0, text=f"{label}: starting...")
-
-        with st.spinner(f"{label}: rendering video. Please wait..."):
+        with st.spinner(f"{label}: FFmpeg is rendering {expected_w}×{expected_h}. Please wait…"):
             tlm.render(
-                tl,
-                q,
-                out,
+                tl, q, out,
                 lambda f, m: bar.progress(
                     min(1.0, max(0.0, f)),
                     text=f"{label}: {m} ({f * 100:.0f}%)"
                 )
             )
 
-        bar.progress(1.0, text=f"{label}: completed!")
+        if not out.is_file() or out.stat().st_size <= 0:
+            raise RuntimeError("FFmpeg did not create a non-empty output file.")
 
-        # Verify that FFmpeg actually created a valid video.
-        if not out.exists():
-            bar.empty()
-            st.error("Rendering finished, but the output video was not created.")
-            return None
-
-        if out.stat().st_size == 0:
-            bar.empty()
-            st.error("The rendered video is empty (0 bytes).")
-            return None
-
-        # Verify the rendered MP4 using FFprobe.
         info = vp.probe(out)
-
         if not info.has_video or info.duration <= 0:
-            bar.empty()
-            st.error("The exported file is not a valid playable video.")
-            return None
+            raise RuntimeError("The exported file does not contain a valid video stream.")
+        if (info.width, info.height) != (expected_w, expected_h):
+            out.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"Resolution verification failed. Requested {expected_w}×{expected_h}, "
+                f"but FFprobe measured {info.width}×{info.height}. The file was not offered for download."
+            )
 
+        bar.progress(1.0, text=f"{label}: verified {info.width}×{info.height}")
+        st.success(
+            f"Verified export: {info.width}×{info.height} · {info.fps:.2f} fps · "
+            f"{out.stat().st_size / (1024 * 1024):.1f} MB"
+        )
         return out
 
     except Exception as exc:
-        import traceback
-
+        if bar is not None:
+            bar.empty()
         st.error(f"{label} failed: {type(exc).__name__}: {exc}")
-
         with st.expander("Technical error details"):
+            import traceback
             st.code(traceback.format_exc())
-
         return None
-    out = OUTPUTS / filename
-    out.unlink(missing_ok=True)
-    bar = st.progress(0.0, text=f"{label}: starting…")
-    try:
-        tlm.render(tl, q, out, lambda f, m: bar.progress(min(1.0, f), text=f"{label}: {m} ({f * 100:.0f}%)"))
-    except (tlm.RenderError, vp.MediaError, vp.BusyError) as exc:
-        bar.empty()
-        st.error(str(exc))
-        return None
-    except vp.FFmpegError as exc:
-        bar.empty()
-        st.error("FFmpeg could not render this project.")
-        st.code(str(exc))
-        return None
-    bar.progress(1.0, text=f"{label}: done")
-    return out
 
 
 # ------------------------------------------------------------------------------ pages
@@ -270,6 +259,7 @@ page = st.radio("Page", ["Home", "Editor", "Export"], horizontal=True, label_vis
 
 
 show_flash()
+
 
 
 def page_home() -> None:
@@ -287,7 +277,7 @@ def page_home() -> None:
     st.markdown(
         "**Implemented (FFmpeg, tested):** trim, split, merge, crop, rotate/flip, speed, reverse, brightness/contrast/saturation, "
         "11 colour filters, 13 transitions, background music (mix or replace), mute, extract audio (MP3/WAV/M4A), text, "
-        "SRT subtitles, image overlays, scene detection, silence detection, 720p-4K MP4 export with CRF or bitrate control."
+        "SRT subtitles, image overlays, scene detection, silence detection, and FFmpeg MP4 export. Export dimensions are checked after rendering."
         "\n\n**Not implemented yet (needs extra development/hardware):** speech-to-text subtitles, subtitle translation, "
         "AI-assisted editing. See the README roadmap (faster-whisper / Argos Translate are the planned local options)."
     )
@@ -526,19 +516,21 @@ def page_export() -> None:
     orient = b.selectbox("Shape", ["landscape", "vertical", "square"], help="Vertical = 9:16 for Reels/TikTok/Shorts")
     fps = c_.selectbox("Frame rate", [24, 25, 30, 60], 2)
     if not config.ALLOW_4K:
-        st.caption("4K is off on this server (fewer than 4 CPU cores). Set VC_ALLOW_4K=true to enable.")
+        st.warning("4K export is disabled. Add VC_ALLOW_4K = \"true\" to Streamlit Cloud → App → Settings → Secrets, then reboot.")
+    else:
+        st.warning("4K is best-effort on Streamlit Cloud. Long/high-motion projects may exceed available RAM, CPU time, or temporary disk. Use a short test clip first.")
     quality = st.radio("Quality", ["High (CRF 18)", "Balanced (CRF 22)", "Small file (CRF 27)", "Fixed bitrate"],
-                       index=1, horizontal=True)
+                       index=0, horizontal=True)
     kbps = None
     if quality == "Fixed bitrate":
         kbps = st.number_input("Video bitrate (kbps)", 500, 80000, 8000, 500)
-    presets = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium"]
-    preset = st.selectbox("Encoder speed", presets, presets.index(config.FFMPEG_PRESET) if config.FFMPEG_PRESET in presets else 2,
-                          help="Slower = smaller file at the same quality, but takes longer")
+    presets = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"]
+    preset = st.selectbox("Encoder speed", presets, presets.index(config.FFMPEG_PRESET) if config.FFMPEG_PRESET in presets else 6,
+                          help="Slow is recommended for your quality-first export. It takes longer; CRF controls visual quality.")
     q = ExportSettings(height=heights[label], orientation=orient, fps=fps, preset=preset, bitrate_kbps=kbps,
                        crf={"High": 18, "Balanced": 22, "Small": 27}.get(quality.split()[0], 22))
     w, h = q.size()
-    st.caption(f"Output: {w}×{h} · {fps} fps · MP4 / H.264 / AAC · about {vp.fmt_time(tl.total_duration())}")
+    st.caption(f"Target output: {w}×{h} · {fps} fps · MP4 / H.264 / AAC · about {vp.fmt_time(tl.total_duration())}. The app checks the actual rendered dimensions before download.")
     if st.button("Render final video", type="primary"):
         save()
         for old in OUTPUTS.glob("export_*.mp4"):
