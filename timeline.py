@@ -37,7 +37,7 @@ class Timeline:
     subtitle_size: int = 22
     mute_original: bool = False
 
-    # ------------------------------------------------------------------ media / clips
+# ------------------------------------------------------------------ media / clips
     def media_by_id(self, mid: str) -> Optional[MediaItem]:
         return next((m for m in self.media if m.id == mid), None)
 
@@ -67,7 +67,7 @@ class Timeline:
         self.clips.insert(i + 1, dup)
         return dup
 
-def split_clip(self, cid: str, at: float) -> tuple[Clip, Clip]:
+    def split_clip(self, cid: str, at: float) -> tuple[Clip, Clip]:
         """Split at `at` (seconds in the SOURCE file, inside the clip's trimmed range)."""
         i = self.index(cid)
         c = self.clips[i]
@@ -78,7 +78,7 @@ def split_clip(self, cid: str, at: float) -> tuple[Clip, Clip]:
         self.clips[i:i + 1] = [a, b]
         return a, b
 
-    def split_at_times(self, cid: str, times: list[float]) -> int:
+def split_at_times(self, cid: str, times: list[float]) -> int:
         """Split one clip at several source times (e.g. detected scene changes)."""
         n = 0
         current = cid
@@ -212,7 +212,17 @@ def render(
     steps = n + (1 if n > 1 else 0) + (1 if finish_needed else 0)
     done = 0
 
-config.TMP_DIR.mkdir(parents=True, exist_ok=True)
+    def cb(msg):
+        base = done / max(steps, 1)
+
+        def inner(f):
+            if on_progress:
+                progress = min(0.999, base + f / max(steps, 1))
+                on_progress(progress, msg)
+
+        return inner
+
+    config.TMP_DIR.mkdir(parents=True, exist_ok=True)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Render to a temporary MP4 first.
@@ -233,7 +243,7 @@ config.TMP_DIR.mkdir(parents=True, exist_ok=True)
 
     work = None
 
-    try:
+try:
         with vp.render_slot():
 
             work = config.TMP_DIR / f"job_{new_id()}"
@@ -266,7 +276,17 @@ config.TMP_DIR.mkdir(parents=True, exist_ok=True)
                 durs.append(duration)
                 done += 1
 
-tl.transition,
+# Step 2: Join the processed clips.
+            if n == 1:
+                joined = norm[0]
+
+            elif use_xfade:
+                joined = work / "joined.mp4"
+
+                vp.xfade_join(
+                    norm,
+                    durs,
+                    tl.transition,
                     tl.effective_td(),
                     joined,
                     q,
@@ -320,7 +340,7 @@ tl.transition,
                 "Final video was not created successfully."
             )
 
-        info = vp.probe(temp_out)
+info = vp.probe(temp_out)
 
         if not info.has_video or info.duration <= 0:
             raise RenderError(
@@ -334,7 +354,7 @@ tl.transition,
                 f"but FFprobe found {info.width}×{info.height}. The incomplete export was rejected."
             )
 
-# Publish only the fully rendered and validated video.
+        # Publish only the fully rendered and validated video.
         temp_out.replace(out_path)
 
         if on_progress:
@@ -362,7 +382,7 @@ def timeline_html(tl: Timeline, selected: str = "") -> str:
     def pct(x: float) -> float:
         return max(0.0, min(100.0, x / total * 100))
 
-    step = max(1, round(total / 8))
+step = max(1, round(total / 8))
     ruler = "".join(f'<span style="left:{pct(t)}%">{vp.fmt_time(t)}</span>' for t in range(0, int(total) + 1, step))
     v, a, pos = [], [], 0.0
     for c in tl.clips:
