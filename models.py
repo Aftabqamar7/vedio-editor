@@ -51,6 +51,18 @@ class Clip:
 
 
 @dataclass
+class TextOverlay:
+    id: str
+    text: str
+    start: float = 0.0
+    end: float = 3.0
+    position: str = "bottom"
+    size: int = 56
+    color: str = "#FFFFFF"
+    box: bool = True
+
+
+@dataclass
 class ImageOverlay:
     id: str
     media_id: str
