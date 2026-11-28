@@ -37,7 +37,7 @@ class Timeline:
     subtitle_size: int = 22
     mute_original: bool = False
 
-# ------------------------------------------------------------------ media / clips
+    # ------------------------------------------------------------------ media / clips
     def media_by_id(self, mid: str) -> Optional[MediaItem]:
         return next((m for m in self.media if m.id == mid), None)
 
@@ -78,7 +78,7 @@ class Timeline:
         self.clips[i:i + 1] = [a, b]
         return a, b
 
-def split_at_times(self, cid: str, times: list[float]) -> int:
+    def split_at_times(self, cid: str, times: list[float]) -> int:
         """Split one clip at several source times (e.g. detected scene changes)."""
         n = 0
         current = cid
@@ -150,7 +150,7 @@ def split_at_times(self, cid: str, times: list[float]) -> int:
                 problems.append(f"Overlay image '{im.name}' is missing.")
         return problems
 
-# ---------------------------------------------------------------- persistence
+    # ---------------------------------------------------------------- persistence
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=1)
 
@@ -243,7 +243,7 @@ def render(
 
     work = None
 
-try:
+    try:
         with vp.render_slot():
 
             work = config.TMP_DIR / f"job_{new_id()}"
@@ -276,7 +276,7 @@ try:
                 durs.append(duration)
                 done += 1
 
-# Step 2: Join the processed clips.
+            # Step 2: Join the processed clips.
             if n == 1:
                 joined = norm[0]
 
@@ -340,7 +340,7 @@ try:
                 "Final video was not created successfully."
             )
 
-info = vp.probe(temp_out)
+        info = vp.probe(temp_out)
 
         if not info.has_video or info.duration <= 0:
             raise RenderError(
@@ -382,7 +382,7 @@ def timeline_html(tl: Timeline, selected: str = "") -> str:
     def pct(x: float) -> float:
         return max(0.0, min(100.0, x / total * 100))
 
-step = max(1, round(total / 8))
+    step = max(1, round(total / 8))
     ruler = "".join(f'<span style="left:{pct(t)}%">{vp.fmt_time(t)}</span>' for t in range(0, int(total) + 1, step))
     v, a, pos = [], [], 0.0
     for c in tl.clips:
